@@ -1,0 +1,146 @@
+/**
+ * `factory completion <bash|zsh|fish>`: shell completion scripts for the top-level commands and
+ * the common flags. The lists below are the single source of truth for the scripts, and the
+ * tests check them against `USAGE` so completions don't drift from the CLI help.
+ *
+ * Descriptions are shown by zsh and fish (bash ignores them). Keep each one short, and never use
+ * `:` or `'` in a description: zsh separates name and description with `:`, and the generated
+ * scripts quote descriptions with single quotes.
+ *
+ * The owner-only Phase 4 commands (`autonomy`, `audit`, `calibration`, `evidence`, `opaque`)
+ * are left out on purpose: `bin.ts` dispatches them before `parseArgs`, and they are not in
+ * `USAGE`.
+ */
+
+export interface CompletionCommand {
+  readonly name: string;
+  readonly description: string;
+}
+
+export const COMPLETION_COMMANDS: readonly CompletionCommand[] = [
+  // Configure a repository
+  { name: "init", description: "Write .factory/ for a repository" },
+  { name: "validate", description: "Check .factory/ offline" },
+  { name: "schemas", description: "Write the JSON Schemas into .factory/" },
+  { name: "plan", description: "Show what a .factory/ change changes" },
+  { name: "explain", description: "Print the effective values of a workflow or run" },
+  { name: "simulate", description: "Walk a workflow without running anything" },
+  { name: "apply", description: "Validate and apply a .factory/ tree" },
+  { name: "pack", description: "Install, list or verify config packs" },
+
+  // Verify changes
+  { name: "baseline", description: "Run the command gates once on a commit" },
+  { name: "gate", description: "Verify a pull request or a local diff" },
+  { name: "ledger", description: "Import ledger entries" },
+  { name: "findings", description: "Print the weekly findings report" },
+  { name: "replay", description: "Rebuild runs from the event log and compare" },
+
+  // Run the factory
+  { name: "up", description: "Start the local factory and web app" },
+  { name: "run", description: "Submit a work item to a running coordinator" },
+  { name: "change-group", description: "Approve and apply changes across repositories" },
+  { name: "worker", description: "Run agent attempts for a team coordinator" },
+  { name: "runner", description: "Run a local runner for a hosted workspace" },
+  { name: "relay", description: "Receive provider webhooks for the coordinator" },
+  { name: "replica", description: "Keep a read-only copy of a coordinator log" },
+  { name: "github-app", description: "Create, list or delete the GitHub App" },
+  { name: "mcp", description: "Manage MCP sessions for a run" },
+
+  // Team and operations
+  { name: "team", description: "Manage the team directory and policy" },
+  { name: "login", description: "Open the web UI as the host owner" },
+  { name: "connect", description: "Connect to a factory server" },
+  { name: "node", description: "Join, retire or issue tokens for team nodes" },
+  { name: "coordinator", description: "Promote, hand off or recover a coordinator" },
+  { name: "import", description: "Import a migrated state directory" },
+  { name: "export", description: "Export a state directory for migration" },
+  { name: "backup", description: "Back up or restore a state directory" },
+  { name: "upgrade", description: "Update a standalone factory install" },
+  { name: "completion", description: "Print a shell completion script" },
+];
+
+/** Flags offered right after `factory`, alongside the commands. `--version` works only here. */
+export const TOP_LEVEL_FLAGS: readonly CompletionCommand[] = [
+  { name: "--help", description: "Show help" },
+  { name: "--version", description: "Print the factory version" },
+];
+
+/**
+ * Flags offered after any command. Every command accepts `--help`. `--json` and `--state-dir`
+ * are the most-used command flags, so they may be offered for a command that doesn't take them:
+ * completing per-command flags would need per-command metadata.
+ */
+export const COMMON_FLAGS: readonly CompletionCommand[] = [
+  { name: "--help", description: "Show help" },
+  { name: "--json", description: "Print machine-readable JSON" },
+  { name: "--state-dir", description: "Use this factory state directory" },
+];
+
+/** What is offered as the first word after `factory`. */
+const FIRST_WORDS: readonly CompletionCommand[] = [...COMPLETION_COMMANDS, ...TOP_LEVEL_FLAGS];
+
+/** `init validate --help`: names only, for bash's `compgen -W`. */
+function names(entries: readonly CompletionCommand[]): string {
+  return entries.map((entry) => entry.name).join(" ");
+}
+
+/** `'init:Write .factory/' 'validate:Check .factory/'`: zsh's `_describe` pairs. */
+function zshPairs(entries: readonly CompletionCommand[]): string {
+  return entries.map((entry) => `'${entry.name}:${entry.description}'`).join(" ");
+}
+
+/** Bash: a function that fills COMPREPLY. Bash shows names only, without descriptions. */
+export function bashCompletion(): string {
+  // `\${` keeps bash's own `${...}` out of the template literal's interpolation.
+  return `_factory() {
+  local cur=\${COMP_WORDS[COMP_CWORD]}
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    COMPREPLY=( $(compgen -W "${names(FIRST_WORDS)}" -- "$cur") )
+  else
+    COMPREPLY=( $(compgen -W "${names(COMMON_FLAGS)}" -- "$cur") )
+  fi
+}
+complete -F _factory factory
+`;
+}
+
+/** Zsh: a function that lists name:description pairs with `_describe`. */
+export function zshCompletion(): string {
+  return `#compdef factory
+_factory() {
+  local -a commands flags
+  commands=(${zshPairs(FIRST_WORDS)})
+  flags=(${zshPairs(COMMON_FLAGS)})
+  if (( CURRENT == 2 )); then
+    _describe 'command' commands
+  else
+    _describe 'flag' flags
+  fi
+}
+compdef _factory factory
+`;
+}
+
+/**
+ * Fish: one `complete` line per entry. A condition (`-n`) says where an entry is offered:
+ * before a command, after one, or (for a flag in both lists, such as --help) everywhere.
+ * Fish names a long flag without its dashes (`-l json`).
+ */
+export function fishCompletion(): string {
+  const beforeCommand = "-n __fish_use_subcommand ";
+  const afterCommand = "-n 'not __fish_use_subcommand' ";
+  const isCommon = (flag: CompletionCommand) => COMMON_FLAGS.some((f) => f.name === flag.name);
+  const isTopLevel = (flag: CompletionCommand) => TOP_LEVEL_FLAGS.some((f) => f.name === flag.name);
+  const flag = (f: CompletionCommand, condition: string) =>
+    `complete -c factory ${condition}-l ${f.name.slice(2)} -d '${f.description}'`;
+  const lines = [
+    // Don't offer file names: every suggestion comes from the lines below.
+    "complete -c factory -f",
+    ...COMPLETION_COMMANDS.map(
+      (c) => `complete -c factory ${beforeCommand}-a ${c.name} -d '${c.description}'`,
+    ),
+    ...TOP_LEVEL_FLAGS.map((f) => flag(f, isCommon(f) ? "" : beforeCommand)),
+    ...COMMON_FLAGS.filter((f) => !isTopLevel(f)).map((f) => flag(f, afterCommand)),
+  ];
+  return `${lines.join("\n")}\n`;
+}
