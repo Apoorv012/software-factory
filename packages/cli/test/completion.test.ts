@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseArgs, USAGE } from "../src/args.ts";
 import {
@@ -19,10 +20,34 @@ const ALL_ENTRIES: readonly CompletionCommand[] = [
 
 /** The line in each script that registers the completion for `factory`. */
 const REGISTRATION = {
-  bash: "complete -F _factory factory",
+  bash: "complete -o default -F _factory factory",
   zsh: "compdef _factory factory",
   fish: "complete -c factory",
 } as const;
+
+/** Whether a working bash is on PATH. Without one, the test that runs the bash script passes. */
+const hasBash =
+  spawnSync("bash", ["-c", "echo ok"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim() ===
+  "ok";
+
+/**
+ * Loads the bash script into a real bash and presses Tab after `words` (the last one is the
+ * word being typed). Returns what bash would offer; an empty list means bash falls back to file
+ * names (`complete -o default`).
+ */
+function bashTab(...words: string[]): string[] {
+  const script = `eval "$FACTORY_COMPLETION"
+COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 ))
+_factory
+printf '%s\\n' "\${COMPREPLY[@]}"`;
+  const result = spawnSync("bash", ["-c", script, "bash", ...words], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, FACTORY_COMPLETION: complete("bash").stdout },
+  });
+  expect(result.stderr).toBe("");
+  return result.stdout.split("\n").filter((line) => line !== "");
+}
 
 /** The first word of every `factory <command>` line in the help text. */
 function commandsInUsage(): Set<string> {
@@ -61,6 +86,36 @@ describe("factory completion <shell>", () => {
     );
     expect(firstWord).toEqual([...COMPLETION_COMMANDS, ...TOP_LEVEL_FLAGS].map((c) => c.name));
     expect(afterCommand).toEqual(COMMON_FLAGS.map((f) => f.name));
+  });
+
+  it("completes file names after a command, unless the word starts with -", () => {
+    // bash: an empty COMPREPLY plus `-o default` falls back to file names (checked by running
+    // the script below); zsh: `_files`; fish: no `-f` except before the command.
+    expect(complete("bash").stdout).toContain('[[ "$cur" == -* ]]');
+    expect(complete("zsh").stdout).toContain("[[ $PREFIX == -* ]]");
+    expect(complete("zsh").stdout).toContain("_files");
+    const fishNoFiles = complete("fish")
+      .stdout.split("\n")
+      .filter((line) => / -f$/.test(line));
+    expect(fishNoFiles).toEqual(["complete -c factory -n __fish_use_subcommand -f"]);
+  });
+
+  it("offers the right words when the bash script runs in bash", () => {
+    if (!hasBash) return;
+    expect(bashTab("factory", "pl")).toEqual(["plan"]);
+    expect(bashTab("factory", "--v")).toEqual(["--version"]);
+    expect(bashTab("factory", "c")).toEqual([
+      "change-group",
+      "connect",
+      "coordinator",
+      "completion",
+    ]);
+    expect(bashTab("factory", "validate", "--")).toEqual(COMMON_FLAGS.map((f) => f.name));
+    expect(bashTab("factory", "validate", "--s")).toEqual(["--state-dir"]);
+    // Not a flag: nothing from the script, so bash completes file names.
+    expect(bashTab("factory", "validate", "")).toEqual([]);
+    expect(bashTab("factory", "validate", "pl")).toEqual([]);
+    expect(bashTab("factory", "gate", "run", "--js")).toEqual(["--json"]);
   });
 });
 
