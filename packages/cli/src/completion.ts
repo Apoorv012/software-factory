@@ -144,3 +144,49 @@ export function fishCompletion(): string {
   ];
   return `${lines.join("\n")}\n`;
 }
+
+/** The shells `factory completion` writes a script for. */
+export const SHELLS = ["bash", "zsh", "fish"] as const;
+export type Shell = (typeof SHELLS)[number];
+
+function isShell(value: string): value is Shell {
+  return (SHELLS as readonly string[]).includes(value);
+}
+
+const GENERATORS: Record<Shell, () => string> = {
+  bash: bashCompletion,
+  zsh: zshCompletion,
+  fish: fishCompletion,
+};
+
+/** The completion script for one shell. */
+export function completionScript(shell: Shell): string {
+  return GENERATORS[shell]();
+}
+
+export const COMPLETION_USAGE_LINE = `factory completion <${SHELLS.join("|")}>`;
+export const COMPLETION_USAGE = `completion  Print a shell completion script for the top-level commands and the common flags.
+          Load it from your shell's startup file:
+
+  bash  eval "$(factory completion bash)"                               in ~/.bashrc
+  zsh   source <(factory completion zsh)                                in ~/.zshrc, after compinit
+  fish  factory completion fish > ~/.config/fish/completions/factory.fish`;
+
+/** `factory completion <shell>`: exactly one supported shell, or --help. */
+export function parseCompletionArgs(
+  args: readonly string[],
+):
+  | { command: "completion"; shell: Shell }
+  | { command: "help" }
+  | { command: "error"; message: string } {
+  if (args.includes("--help") || args.includes("-h")) return { command: "help" };
+  const [shell, extra] = args;
+  const expected = `expected one of: ${SHELLS.join(", ")}`;
+  if (shell === undefined)
+    return { command: "error", message: `completion needs a shell, ${expected}` };
+  if (shell.startsWith("-")) return { command: "error", message: `unknown option: ${shell}` };
+  if (!isShell(shell))
+    return { command: "error", message: `unsupported shell: ${shell}, ${expected}` };
+  if (extra !== undefined) return { command: "error", message: `unexpected argument: ${extra}` };
+  return { command: "completion", shell };
+}
