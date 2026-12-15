@@ -89,22 +89,34 @@ function zshPairs(entries: readonly CompletionCommand[]): string {
   return entries.map((entry) => `'${entry.name}:${entry.description}'`).join(" ");
 }
 
-/** Bash: a function that fills COMPREPLY. Bash shows names only, without descriptions. */
+/*
+ * Every shell completes the same way:
+ * - the first word after `factory`: a command or a top-level flag;
+ * - after the command, a word starting with `-`: a common flag;
+ * - after the command, any other word: a file or directory name, since many commands take a
+ *   path (`validate [dir]`, `apply <file-or-dir>`, `--state-dir <dir>`, ...).
+ */
+
+/**
+ * Bash: a function that fills COMPREPLY. Bash shows names only, without descriptions.
+ * `-o default` makes bash fall back to file names when COMPREPLY is left empty.
+ */
 export function bashCompletion(): string {
   // `\${` keeps bash's own `${...}` out of the template literal's interpolation.
   return `_factory() {
   local cur=\${COMP_WORDS[COMP_CWORD]}
+  COMPREPLY=()
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "${names(FIRST_WORDS)}" -- "$cur") )
-  else
+  elif [[ "$cur" == -* ]]; then
     COMPREPLY=( $(compgen -W "${names(COMMON_FLAGS)}" -- "$cur") )
   fi
 }
-complete -F _factory factory
+complete -o default -F _factory factory
 `;
 }
 
-/** Zsh: a function that lists name:description pairs with `_describe`. */
+/** Zsh: a function that lists name:description pairs with `_describe`, or files with `_files`. */
 export function zshCompletion(): string {
   return `#compdef factory
 _factory() {
@@ -113,8 +125,10 @@ _factory() {
   flags=(${zshPairs(COMMON_FLAGS)})
   if (( CURRENT == 2 )); then
     _describe 'command' commands
-  else
+  elif [[ $PREFIX == -* ]]; then
     _describe 'flag' flags
+  else
+    _files
   fi
 }
 compdef _factory factory
@@ -124,7 +138,8 @@ compdef _factory factory
 /**
  * Fish: one `complete` line per entry. A condition (`-n`) says where an entry is offered:
  * before a command, after one, or (for a flag in both lists, such as --help) everywhere.
- * Fish names a long flag without its dashes (`-l json`).
+ * Fish names a long flag without its dashes (`-l json`), offers flags only once a word starts
+ * with `-`, and offers file names unless told not to (`-f`), which we do only before a command.
  */
 export function fishCompletion(): string {
   const beforeCommand = "-n __fish_use_subcommand ";
@@ -134,8 +149,8 @@ export function fishCompletion(): string {
   const flag = (f: CompletionCommand, condition: string) =>
     `complete -c factory ${condition}-l ${f.name.slice(2)} -d '${f.description}'`;
   const lines = [
-    // Don't offer file names: every suggestion comes from the lines below.
-    "complete -c factory -f",
+    // No file names in place of the command; after it, files are offered as usual.
+    `complete -c factory ${beforeCommand}-f`,
     ...COMPLETION_COMMANDS.map(
       (c) => `complete -c factory ${beforeCommand}-a ${c.name} -d '${c.description}'`,
     ),
@@ -165,7 +180,8 @@ export function completionScript(shell: Shell): string {
 }
 
 export const COMPLETION_USAGE_LINE = `factory completion <${SHELLS.join("|")}>`;
-export const COMPLETION_USAGE = `completion  Print a shell completion script for the top-level commands and the common flags.
+export const COMPLETION_USAGE = `completion  Print a shell completion script. It completes the top-level commands; after a
+          command, the common flags for a word starting with -, and file names otherwise.
           Load it from your shell's startup file:
 
   bash  eval "$(factory completion bash)"                               in ~/.bashrc
