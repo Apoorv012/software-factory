@@ -459,8 +459,9 @@ eval "$(factory completion bash)"
 # zsh: add to ~/.zshrc, after compinit
 source <(factory completion zsh)
 
-# fish: run once, and again after upgrading factory
-factory completion fish > ~/.config/fish/completions/factory.fish
+# fish: run once in fish, and again after upgrading factory
+mkdir -p $__fish_config_dir/completions
+factory completion fish > $__fish_config_dir/completions/factory.fish
 ```
 
 Tab then completes:

@@ -186,7 +186,8 @@ export const COMPLETION_USAGE = `completion  Print a shell completion script. It
 
   bash  eval "$(factory completion bash)"                               in ~/.bashrc
   zsh   source <(factory completion zsh)                                in ~/.zshrc, after compinit
-  fish  factory completion fish > ~/.config/fish/completions/factory.fish`;
+  fish  mkdir -p $__fish_config_dir/completions
+        factory completion fish > $__fish_config_dir/completions/factory.fish`;
 
 /** `factory completion <shell>`: exactly one supported shell, or --help. */
 export function parseCompletionArgs(
