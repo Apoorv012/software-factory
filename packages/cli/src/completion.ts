@@ -8,8 +8,7 @@
  * scripts quote descriptions with single quotes.
  *
  * The owner-only Phase 4 commands (`autonomy`, `audit`, `calibration`, `evidence`, `opaque`)
- * are left out on purpose: `bin.ts` dispatches them before `parseArgs`, and they are not in
- * `USAGE`.
+ * are listed because `USAGE` lists them, though `bin.ts` dispatches them before `parseArgs`.
  */
 
 export interface CompletionCommand {
@@ -46,6 +45,7 @@ export const COMPLETION_COMMANDS: readonly CompletionCommand[] = [
   { name: "replica", description: "Keep a read-only copy of a coordinator log" },
   { name: "github-app", description: "Create, list or delete the GitHub App" },
   { name: "mcp", description: "Manage MCP sessions for a run" },
+  { name: "daemon", description: "Run factoryd, the workspace daemon" },
 
   // Team and operations
   { name: "team", description: "Manage the team directory and policy" },
@@ -57,6 +57,11 @@ export const COMPLETION_COMMANDS: readonly CompletionCommand[] = [
   { name: "export", description: "Export a state directory for migration" },
   { name: "backup", description: "Back up or restore a state directory" },
   { name: "upgrade", description: "Update a standalone factory install" },
+  { name: "autonomy", description: "Show, promote, demote or kill earned autonomy" },
+  { name: "audit", description: "Review sampled autonomous runs" },
+  { name: "calibration", description: "Show the calibration report for a workflow" },
+  { name: "evidence", description: "Show the evidence for a run" },
+  { name: "opaque", description: "Resolve an opaque reference" },
   { name: "completion", description: "Print a shell completion script" },
 ];
 
