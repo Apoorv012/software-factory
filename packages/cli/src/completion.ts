@@ -21,6 +21,7 @@ export const COMPLETION_COMMANDS: readonly CompletionCommand[] = [
   // Configure a repository
   { name: "init", description: "Write .factory/ for a repository" },
   { name: "validate", description: "Check .factory/ offline" },
+  { name: "doctor", description: "Check this repository before factory up" },
   { name: "schemas", description: "Write the JSON Schemas into .factory/" },
   { name: "plan", description: "Show what a .factory/ change changes" },
   { name: "explain", description: "Print the effective values of a workflow or run" },
