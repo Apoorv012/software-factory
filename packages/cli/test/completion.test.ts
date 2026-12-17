@@ -9,6 +9,7 @@ import {
   TOP_LEVEL_FLAGS,
 } from "../src/completion.ts";
 import { run } from "../src/main.ts";
+import { isPhase4Command } from "../src/phase4/index.ts";
 
 const complete = (...args: string[]) => run(["completion", ...args], { cwd: "." });
 
@@ -108,6 +109,7 @@ describe("factory completion <shell>", () => {
       "change-group",
       "connect",
       "coordinator",
+      "calibration",
       "completion",
     ]);
     expect(bashTab("factory", "validate", "--")).toEqual(COMMON_FLAGS.map((f) => f.name));
@@ -154,8 +156,11 @@ describe("completion metadata stays in step with the CLI", () => {
     expect(listed).toEqual([...commandsInUsage()].sort());
   });
 
-  it("lists only commands that parseArgs accepts", () => {
+  it("lists only commands that parseArgs or the phase-4 router accepts", () => {
     for (const { name } of COMPLETION_COMMANDS) {
+      // bin.ts sends autonomy, audit, calibration, evidence and opaque to the phase-4 router
+      // before parseArgs ever sees them.
+      if (isPhase4Command([name, "--help"])) continue;
       const parsed = parseArgs([name, "--help"]);
       expect(parsed.command, name).not.toBe("error");
     }
