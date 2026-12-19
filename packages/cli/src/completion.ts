@@ -114,8 +114,10 @@ export function bashCompletion(): string {
   COMPREPLY=()
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "${names(FIRST_WORDS)}" -- "$cur") )
+    compopt +o default 2>/dev/null
   elif [[ "$cur" == -* ]]; then
     COMPREPLY=( $(compgen -W "${names(COMMON_FLAGS)}" -- "$cur") )
+    compopt +o default 2>/dev/null
   fi
 }
 complete -o default -F _factory factory
