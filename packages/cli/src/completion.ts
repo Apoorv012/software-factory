@@ -110,7 +110,7 @@ function zshPairs(entries: readonly CompletionCommand[]): string {
 export function bashCompletion(): string {
   // `\${` keeps bash's own `${...}` out of the template literal's interpolation.
   return `_factory() {
-  local cur=\${COMP_WORDS[COMP_CWORD]}
+  local cur="\${COMP_WORDS[COMP_CWORD]}"
   COMPREPLY=()
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=( $(compgen -W "${names(FIRST_WORDS)}" -- "$cur") )

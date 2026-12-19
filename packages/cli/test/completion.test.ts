@@ -35,17 +35,18 @@ const hasBash =
  * Loads the bash script into a real bash and presses Tab after `words` (the last one is the
  * word being typed). Returns what bash would offer; an empty list means bash falls back to file
  * names (`complete -o default`).
+ *
+ * Everything goes through stdin: on Windows `bash` may be WSL's, which doesn't inherit our
+ * environment variables and expands `$` in its arguments before the script runs.
  */
 function bashTab(...words: string[]): string[] {
-  const script = `eval "$FACTORY_COMPLETION"
-COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 ))
+  const quoted = words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+  const input = `${complete("bash").stdout}
+COMP_WORDS=(${quoted}); COMP_CWORD=${words.length - 1}
 _factory
-printf '%s\\n' "\${COMPREPLY[@]}"`;
-  const result = spawnSync("bash", ["-c", script, "bash", ...words], {
-    encoding: "utf8",
-    timeout: 10_000,
-    env: { ...process.env, FACTORY_COMPLETION: complete("bash").stdout },
-  });
+printf '%s\\n' "\${COMPREPLY[@]}"
+`;
+  const result = spawnSync("bash", [], { input, encoding: "utf8", timeout: 10_000 });
   expect(result.stderr).toBe("");
   return result.stdout.split("\n").filter((line) => line !== "");
 }
