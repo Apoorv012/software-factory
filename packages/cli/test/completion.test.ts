@@ -31,20 +31,30 @@ const hasBash =
   spawnSync("bash", ["-c", "echo ok"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim() ===
   "ok";
 
+/** Bash 4+: notes when the script turns file names off (bash allows that only during a Tab). */
+const WITH_COMPOPT = `compopt() { if [ "$*" = "+o default" ]; then files_off=1; fi; }`;
+/** Bash 3.2, macOS's built-in bash, has no `compopt`. (`enable` fails there, which is fine.) */
+const WITHOUT_COMPOPT = "enable -n compopt 2>/dev/null";
+
+/** What `bashTab` returns when bash falls back to file names. */
+const FILE_NAMES = ["<file names>"];
+
 /**
  * Loads the bash script into a real bash and presses Tab after `words` (the last one is the
- * word being typed). Returns what bash would offer; an empty list means bash falls back to file
- * names (`complete -o default`).
+ * word being typed). Returns what bash would offer: the script's words, `FILE_NAMES` when it
+ * falls back to file names (`complete -o default`), or an empty list for nothing.
  *
  * Everything goes through stdin: on Windows `bash` may be WSL's, which doesn't inherit our
  * environment variables and expands `$` in its arguments before the script runs.
  */
-function bashTab(...words: string[]): string[] {
+function bashTab(words: string[], setup = WITH_COMPOPT): string[] {
   const quoted = words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
-  const input = `${complete("bash").stdout}
-COMP_WORDS=(${quoted}); COMP_CWORD=${words.length - 1}
+  const input = `${setup}
+${complete("bash").stdout}
+COMP_WORDS=(${quoted}); COMP_CWORD=${words.length - 1}; files_off=
 _factory
-printf '%s\\n' "\${COMPREPLY[@]}"
+if [ \${#COMPREPLY[@]} -gt 0 ]; then printf '%s\\n' "\${COMPREPLY[@]}"
+elif [ -z "$files_off" ]; then echo '${FILE_NAMES[0]}'; fi
 `;
   const result = spawnSync("bash", [], { input, encoding: "utf8", timeout: 10_000 });
   expect(result.stderr).toBe("");
@@ -104,21 +114,37 @@ describe("factory completion <shell>", () => {
 
   it("offers the right words when the bash script runs in bash", () => {
     if (!hasBash) return;
-    expect(bashTab("factory", "pl")).toEqual(["plan"]);
-    expect(bashTab("factory", "--v")).toEqual(["--version"]);
-    expect(bashTab("factory", "c")).toEqual([
+    expect(bashTab(["factory", "pl"])).toEqual(["plan"]);
+    expect(bashTab(["factory", "--v"])).toEqual(["--version"]);
+    expect(bashTab(["factory", "c"])).toEqual([
       "change-group",
       "connect",
       "coordinator",
       "calibration",
       "completion",
     ]);
-    expect(bashTab("factory", "validate", "--")).toEqual(COMMON_FLAGS.map((f) => f.name));
-    expect(bashTab("factory", "validate", "--s")).toEqual(["--state-dir"]);
-    // Not a flag: nothing from the script, so bash completes file names.
-    expect(bashTab("factory", "validate", "")).toEqual([]);
-    expect(bashTab("factory", "validate", "pl")).toEqual([]);
-    expect(bashTab("factory", "gate", "run", "--js")).toEqual(["--json"]);
+    expect(bashTab(["factory", "validate", "--"])).toEqual(COMMON_FLAGS.map((f) => f.name));
+    expect(bashTab(["factory", "validate", "--s"])).toEqual(["--state-dir"]);
+    expect(bashTab(["factory", "gate", "run", "--js"])).toEqual(["--json"]);
+  });
+
+  it("falls back to file names in bash only for a word after a command without a -", () => {
+    if (!hasBash) return;
+    expect(bashTab(["factory", "validate", ""])).toEqual(FILE_NAMES);
+    expect(bashTab(["factory", "validate", "pl"])).toEqual(FILE_NAMES);
+    expect(bashTab(["factory", "./"])).toEqual([]);
+    expect(bashTab(["factory", "--bog"])).toEqual([]);
+    expect(bashTab(["factory", "validate", "--bog"])).toEqual([]);
+  });
+
+  it("still completes in a bash without compopt, where file names can't be turned off", () => {
+    if (!hasBash) return;
+    expect(bashTab(["factory", "pl"], WITHOUT_COMPOPT)).toEqual(["plan"]);
+    expect(bashTab(["factory", "validate", "--s"], WITHOUT_COMPOPT)).toEqual(["--state-dir"]);
+    expect(bashTab(["factory", "validate", "pl"], WITHOUT_COMPOPT)).toEqual(FILE_NAMES);
+    // The known limitation: nothing would be better here.
+    expect(bashTab(["factory", "./"], WITHOUT_COMPOPT)).toEqual(FILE_NAMES);
+    expect(bashTab(["factory", "validate", "--bog"], WITHOUT_COMPOPT)).toEqual(FILE_NAMES);
   });
 });
 

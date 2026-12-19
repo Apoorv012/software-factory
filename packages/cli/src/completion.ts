@@ -105,7 +105,13 @@ function zshPairs(entries: readonly CompletionCommand[]): string {
 
 /**
  * Bash: a function that fills COMPREPLY. Bash shows names only, without descriptions.
- * `-o default` makes bash fall back to file names when COMPREPLY is left empty.
+ * `-o default` makes bash fall back to file names when COMPREPLY is left empty, and
+ * `compopt +o default` turns that off where a file name makes no sense.
+ *
+ * Known limitation: bash 3.2 (macOS's built-in bash) has no `compopt`, so an unmatched command
+ * or flag can still offer file names there. Don't replace the fallback with `compgen -f` and
+ * `-o filenames` to avoid that: on 3.2 it breaks `--state-dir=<path>`, and completes the `backup`
+ * command as `backup/` when a directory has that name.
  */
 export function bashCompletion(): string {
   // `\${` keeps bash's own `${...}` out of the template literal's interpolation.
