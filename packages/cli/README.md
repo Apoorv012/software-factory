@@ -470,7 +470,7 @@ Tab then completes:
 - after a command, a word starting with `-`: the common flags `--help`, `--json` and `--state-dir`;
 - after a command, any other word: file and directory names.
 
-zsh and fish show a short description beside each command. Subcommands (such as `gate run`) and flags specific to one command aren't completed, and `--json` or `--state-dir` may be offered for a command that doesn't take them. The owner-only Phase 4 commands (`autonomy`, `audit`, `calibration`, `evidence`, `opaque`) aren't completed either.
+zsh and fish show a short description beside each command. Subcommands (such as `gate run`) and flags specific to one command aren't completed, and `--json` or `--state-dir` may be offered for a command that doesn't take them.
 
 A missing or unsupported shell exits 2. The commands and flags come from one list in `src/completion.ts`; `test/completion.test.ts` fails if that list and the help text disagree.
 
