@@ -19,6 +19,7 @@ export interface CompletionCommand {
 export const COMPLETION_COMMANDS: readonly CompletionCommand[] = [
   // Configure a repository
   { name: "init", description: "Write .factory/ for a repository" },
+  { name: "import-symphony", description: "Write .factory/ from a Symphony WORKFLOW.md" },
   { name: "validate", description: "Check .factory/ offline" },
   { name: "doctor", description: "Check this repository before factory up" },
   { name: "schemas", description: "Write the JSON Schemas into .factory/" },
