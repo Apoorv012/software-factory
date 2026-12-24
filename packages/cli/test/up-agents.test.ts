@@ -151,6 +151,10 @@ async function setup(
     maxCostUsd?: number;
     /** Written to `prices.json` in the checkout and passed as `--prices prices.json`. */
     prices?: string;
+    /** More files on the base branch. */
+    files?: Record<string, string>;
+    /** More of the coordinator's environment. */
+    env?: Record<string, string>;
   } = {},
 ): Promise<Setup> {
   const forge =
@@ -164,6 +168,7 @@ async function setup(
         "src/math.js": "export const add = (a, b) => a - b;\n",
         "test/math.test.js": "import { add } from '../src/math.js';\n",
         CODEOWNERS: `* @${REVIEWER}\n`,
+        ...options.files,
       },
     }));
   forge.grant(OWNER, "write");
@@ -258,6 +263,7 @@ async function setup(
         ANTHROPIC_API_KEY: "test-token-anthropic",
         ANTHROPIC_UPSTREAM_URL: "https://anthropic.example.test",
         OPENAI_API_KEY: "test-token-openai",
+        ...options.env,
       },
       gitProxy: proxy,
       gitCredential: async () => ({
@@ -267,6 +273,15 @@ async function setup(
       modelFetch: Object.assign(
         async (input: string | Request | URL, init?: RequestInit) => {
           const url = new URL(String(input));
+          if (url.href === "https://api.openai.com/v1/chat/completions") {
+            const { model } = JSON.parse(await new Response(init?.body).text());
+            modelCalls.push(`${url.pathname} ${model}`);
+            const content = JSON.stringify({ verdict: "pass", findings: [], confidence: 0.9 });
+            return Response.json({
+              choices: [{ message: { content } }],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            });
+          }
           if (
             url.href !== "https://anthropic.example.test/v1/models" ||
             new Headers(init?.headers).get("x-api-key") !== "test-token-anthropic"
@@ -493,6 +508,44 @@ describe("factory up --agents: an issue to a merged pull request", () => {
       ),
     ).toBe(true);
   }, 120_000);
+
+  describe("with an llm_judge gate", () => {
+    const judged = {
+      workflowYaml: WORKFLOW_YAML.replace(", ai_review]", "]"),
+      files: { ".factory/rubrics/code.md": "Does the change do what the work item asks?\n" },
+    };
+    const verdict = async (options: Parameters<typeof setup>[2]) => {
+      s = await setup(dir, FIX, { ...judged, ...options });
+      const runId = await labelAndStart(s);
+      await approvePlan(s, runId);
+      const d = await until(s, runId, (x) => !!openApproval(x, "review"), "the change review");
+      const recorded = d.events.find(
+        (e) =>
+          e.type === "gate.result_recorded" && (e.payload as { gate: string }).gate === "ai_review",
+      );
+      return { payload: recorded?.payload, modelCalls: s.modelCalls };
+    };
+
+    it("runs it through the embedded model proxy, with only the provider's key set", async () => {
+      const { payload, modelCalls } = await verdict({});
+      expect(payload).toMatchObject({ result: "pass", judge: { model: "openai/gpt-6.2" } });
+      expect(modelCalls).toEqual(["/v1/chat/completions gpt-6.2"]);
+    }, 120_000);
+
+    it("uses the judge FACTORY_JUDGE_* names instead, when they are set", async () => {
+      const { payload, modelCalls } = await verdict({
+        env: {
+          // Nothing listens there: reaching for it at all shows which judge was used.
+          FACTORY_JUDGE_PROXY_URL: "http://127.0.0.1:9",
+          FACTORY_JUDGE_PROXY_TOKEN: "test-token-judge",
+          FACTORY_JUDGE_CATALOG: '[{"vendor":"openai","model":"reviewer"}]',
+        },
+      });
+      expect(payload).toMatchObject({ judge: { model: "openai/reviewer" } });
+      expect((payload as { result: string }).result).not.toBe("pass");
+      expect(modelCalls).toEqual([]);
+    }, 120_000);
+  });
 
   for (const scenario of ["approved", "pushed", "dismissed"]) {
     const movesHead = scenario === "pushed";

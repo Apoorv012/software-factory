@@ -42,6 +42,7 @@
  * lane (up-sandboxes.ts) swaps the placeholder key the harness sends for the run's token.
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -82,6 +83,8 @@ import { credentialRequest, type EnterCredentialLane } from "./credential-lane.t
 /** A run's token cap when nothing else is configured: generous, but a hard stop. */
 export const DEFAULT_RUN_MAX_TOKENS = 50_000_000;
 const DAY = 86_400_000;
+/** The longest a judgement's own token lasts; it is revoked when the judgement ends. */
+const JUDGE_TOKEN_MS = 3_600_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export type ModelProxyOptions = {
@@ -251,10 +254,15 @@ function readLedger(path: string): Ledger {
   };
 }
 
+/** The judge's models: one list, or the one a run's pinned workflow leads to. */
+export type JudgeCatalog =
+  | readonly CatalogEntry[]
+  | ((workflow: CompiledWorkflow) => readonly CatalogEntry[]);
+
 /** What a lease token's budget and models come from: the run's pinned workflow and its limits. */
 export type LeaseTokenSource = {
   runConfig(runId: string): Promise<{ limits: Limits; workflow: CompiledWorkflow }>;
-  judgeCatalog?: readonly CatalogEntry[];
+  judgeCatalog?: JudgeCatalog;
   authorLogin?: string;
 };
 
@@ -316,6 +324,16 @@ export type ModelProxy = {
    * checked against the live lease table (`live`) on every request.
    */
   leaseTokens(source: LeaseTokenSource): LeaseTokens;
+  /**
+   * Runs `use` with a token for one of the run's judge gates, which the coordinator runs itself:
+   * the run's own token, or, where tokens are per lease (`leaseFile`), one minted for this
+   * judgement and revoked after it. Both spend from the run's account.
+   */
+  withJudgeToken<T>(
+    source: LeaseTokenSource,
+    runId: string,
+    use: (token: string) => Promise<T>,
+  ): Promise<T>;
   registry: RunRegistry;
   close(): Promise<void>;
 };
@@ -454,9 +472,10 @@ export function warnUnpricedModels(
  */
 export function workflowModelGrant(
   workflow: CompiledWorkflow,
-  judgeCatalog?: readonly CatalogEntry[],
+  judges?: JudgeCatalog,
   authorLogin = "",
 ): { models: string[]; refused: string[] } {
+  const judgeCatalog = typeof judges === "function" ? judges(workflow) : judges;
   const wanted = new Set<string>();
   const defaults = workflow.definition.spec.defaults;
   const allow = workflow.policy?.allow;
@@ -518,7 +537,7 @@ export function workflowModelGrant(
 /** The models a run's token may call (`workflowModelGrant`). */
 export function workflowModels(
   workflow: CompiledWorkflow,
-  judgeCatalog?: readonly CatalogEntry[],
+  judgeCatalog?: JudgeCatalog,
   authorLogin = "",
 ): string[] {
   return workflowModelGrant(workflow, judgeCatalog, authorLogin).models;
@@ -628,6 +647,9 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
   const checks = new Map<string, { running?: Promise<string | undefined>; failed?: string }>();
   /** Where checks read a run's limits: the dispatcher's source, once it is given (`leaseTokens`). */
   let source: LeaseTokenSource | undefined;
+  /** Judgements under way with a token of their own: no worker's lease, so in no lease table. */
+  const judgements = new Set<string>();
+  const live = options.live;
   const guard = createSecretGuard();
   for (const upstream of Object.values(upstreams)) {
     if (upstream.apiKey) guard.addCredential(upstream.apiKey);
@@ -637,7 +659,9 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
     upstreams,
     registry,
     now,
-    ...(options.live ? { live: options.live } : {}),
+    ...(live
+      ? { live: async (lease) => judgements.has(lease.leaseId) || (await live(lease)) }
+      : {}),
     // A token the registry doesn't know, while the ledger is damaged, is told why (N1); a run
     // taken back waits for its check (N2).
     ...(leaseFile ? { held: (runId) => (runId === undefined ? damaged : check(runId)) } : {}),
@@ -684,7 +708,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
     }
     const token = candidates[0];
     const grant = token && (await registry.lookup(token));
-    return grant && grant.ok && grant.lease
+    return grant && grant.ok && grant.lease && !judgements.has(grant.lease.leaseId)
       ? credentialRequest(request, enterLane, grant.lease.leaseId, "model", modelHandler)
       : modelHandler(request);
   }
@@ -972,6 +996,32 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
     };
   }
 
+  async function withJudgeToken<T>(
+    from: LeaseTokenSource,
+    runId: string,
+    use: (token: string) => Promise<T>,
+  ): Promise<T> {
+    if (!leaseFile) {
+      const { limits, workflow } = await from.runConfig(runId);
+      // The scope an agent attempt asks for too: whichever comes first issues the run's token.
+      const models = workflowModels(workflow, from.judgeCatalog, from.authorLogin);
+      return use(await tokens.tokenFor(runId, limits, models));
+    }
+    const leases = leaseTokens(from);
+    const leaseId = `judge:${randomUUID()}`;
+    const id = `mt:${leaseId}`;
+    const expiresAt = now() + JUDGE_TOKEN_MS;
+    judgements.add(leaseId);
+    try {
+      const minted = await leases.mint({ id, runId, leaseId, expiresAt, cap: expiresAt });
+      if (!minted.ok) throw new Error(minted.error.message);
+      return await use(minted.value.token);
+    } finally {
+      judgements.delete(leaseId);
+      await leases.revoke(id);
+    }
+  }
+
   let closing: Promise<void> | undefined;
   return {
     url: running.url,
@@ -979,6 +1029,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
     prices,
     tokens,
     leaseTokens,
+    withJudgeToken,
     registry,
     useCredentialLane(enter) {
       enterLane = enter;

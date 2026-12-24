@@ -105,6 +105,7 @@ import { coordinatorFilteredDomain } from "./up-filtered.ts";
 import { forgeEffectors, forgeGitAuth, forgeRepoResolver } from "./up-forge.ts";
 import { FACTORY_NET_MISSING, findFactoryNet, superviseGitProxy } from "./up-git-proxy.ts";
 import { repoResolver, resolverInputs } from "./up-github.ts";
+import { embeddedJudge, embeddedJudgeCatalog } from "./up-judge.ts";
 import { wireLocalEffectors } from "./up-local-agents.ts";
 import { openLocalGit } from "./up-local-git.ts";
 import { localMcpHook, remoteMcpAccess, wireMcp } from "./up-mcp.ts";
@@ -543,8 +544,18 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     );
 
   // 8. Gate passes, agent stages, the scheduler, the coordinator.
+  // A judge the settings name wins; one they name wrongly is reported, never replaced. With none,
+  // the judge goes through this coordinator's own model proxy, if that has a key it can use.
   const judge = rt.judge ?? judgeFrom(env);
   if (typeof judge === "string") warn(`${judge}; gate passes run without the judge`);
+  const ownJudge =
+    judge === undefined && modelProxy.providers.some((p) => p === "anthropic" || p === "openai")
+      ? { runConfig, judgeCatalog: embeddedJudgeCatalog(modelProxy), authorLogin: bot.login }
+      : undefined;
+  const evaluators = buildEvaluators({
+    github,
+    ...(judge && typeof judge !== "string" ? { judge } : {}),
+  });
   const gates = createGatePassRunner({
     agentrail: { apiKey: env.AGENTRAIL_API_KEY, launchDir: join(input.stateDir, "agentrail") },
     changes,
@@ -566,16 +577,19 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     runEvents: (runId) => runEvents(source, runId),
     record: (runId, facts) => engine.recordGateEvents(runId, facts),
     blobs,
-    evaluators: buildEvaluators({
-      github,
-      ...(judge && typeof judge !== "string" ? { judge } : {}),
-    }),
+    evaluators: ownJudge
+      ? (runId) =>
+          evaluators.map((e) =>
+            e.kinds.includes("llm_judge") ? embeddedJudge(modelProxy, ownJudge, runId) : e,
+          )
+      : evaluators,
     verifier: rt.verifier ?? { isolation: "docker", ...(gitAuth && { gitAuth }) },
     ...(checks && { checks }),
     now,
     onWarning: warn,
   });
-  const judgeCatalog = judge && typeof judge !== "string" ? judge.catalog : [];
+  const judgeCatalog =
+    ownJudge?.judgeCatalog ?? (judge && typeof judge !== "string" ? judge.catalog : []);
   async function runConfig(runId: string) {
     const view = await engine.view(runId);
     // What run.created recorded; a run from before Wave 8 reads its pinned configuration.
