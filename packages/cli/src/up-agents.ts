@@ -107,7 +107,7 @@ import { coordinatorFilteredDomain } from "./up-filtered.ts";
 import { forgeEffectors, forgeGitAuth, forgeRepoResolver } from "./up-forge.ts";
 import { FACTORY_NET_MISSING, findFactoryNet, superviseGitProxy } from "./up-git-proxy.ts";
 import { repoResolver, resolverInputs } from "./up-github.ts";
-import { embeddedJudge, embeddedJudgeCatalog } from "./up-judge.ts";
+import { embeddedJudge, embeddedJudgeCatalog, judgeSpend } from "./up-judge.ts";
 import { wireLocalEffectors } from "./up-local-agents.ts";
 import { openLocalGit } from "./up-local-git.ts";
 import { localMcpHook, remoteMcpAccess, wireMcp } from "./up-mcp.ts";
@@ -260,10 +260,15 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     log: warn,
     ...(prices ? { prices } : {}),
     // A run active before a restart keeps only what is left of its caps: the engine's log
-    // remembers its spend, so the proxy's ceiling doesn't start over at the full limit.
+    // remembers its spend, so the proxy's ceiling doesn't start over at the full limit. The
+    // embedded judge's is in the gate results, not in `usage`; another judge spends elsewhere.
     async spentBy(runId) {
       const view = await engine.view(runId);
-      return view ? spendOf(view.usage) : undefined;
+      if (!view) return undefined;
+      const agents = spendOf(view.usage);
+      if (!ownJudge) return agents;
+      const judged = judgeSpend(await runEvents(source, runId), prices);
+      return { usd: agents.usd + judged.usd, tokens: agents.tokens + judged.tokens };
     },
     ...(rt.modelFetch ? { fetch: rt.modelFetch } : {}),
     // A lease's token works only while its lease is live in this store (ADR-0018).

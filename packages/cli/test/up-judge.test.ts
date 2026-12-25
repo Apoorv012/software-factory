@@ -2,15 +2,16 @@
  * The judge `factory up --agents` runs through its own model proxy: which models it may use, whose
  * token it spends with, and that its token works for the judgement only.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultHarnessModel } from "@agentrail/agent-stage";
-import type { GateContext } from "@agentrail/gates";
+import type { FactoryEvent } from "@agentrail/contracts";
+import type { GateContext, GateOutcome } from "@agentrail/gates";
 import { type CompiledWorkflow, compileFactory, type FactoryDocument } from "@agentrail/workflow";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agentLoader } from "../src/agent-loader.ts";
-import { embeddedJudge, embeddedJudgeCatalog } from "../src/up-judge.ts";
+import { embeddedJudge, embeddedJudgeCatalog, judgeSpend } from "../src/up-judge.ts";
 import {
   type ModelProxy,
   type ModelProxyOptions,
@@ -175,6 +176,8 @@ describe("the models the coordinator's own judge may use", () => {
     })(await workflowWith(["openai/*"]));
     expect(ids(catalog)).toEqual(["openai/priced", GPT, CLAUDE]);
     expect(catalog[0]?.price).toEqual({ inputUsdPerMTok: 1, outputUsdPerMTok: 2 });
+    // The default's price comes from the wildcard, as the proxy charges it.
+    expect(catalog[1]?.price).toEqual({ inputUsdPerMTok: 3, outputUsdPerMTok: 4 });
   });
 
   it("gives a gate the model it names, without lending it to a wildcard gate", async () => {
@@ -186,6 +189,28 @@ describe("the models the coordinator's own judge may use", () => {
       named,
       GPT,
     ]);
+  });
+
+  it("doesn't lend a named model to a narrow wildcard the default doesn't match", async () => {
+    const named = "openai/other-model-mini";
+    const workflow = await workflowWith([named, "openai/other-model-*"]);
+    const catalog = embeddedJudgeCatalog(both);
+    expect(ids(catalog(workflow, named))).toContain(named);
+    expect(ids(catalog(workflow, "openai/other-model-*"))).not.toContain(named);
+    const running = await start({ fetch: provider().fetch });
+    const judge = embeddedJudge(
+      running,
+      {
+        runConfig: async () => ({ limits: {}, workflow }),
+        judgeCatalog: embeddedJudgeCatalog(running),
+      },
+      RUN,
+    );
+    expect(await judge.evaluate(gateFor(named))).toMatchObject({ judge: { model: named } });
+    expect(await judge.evaluate(gateFor("openai/other-model-*"))).toMatchObject({
+      result: "error",
+      summary: expect.stringContaining("no judge model matches"),
+    });
   });
 
   it("passes over a default the team policy doesn't allow", async () => {
@@ -286,6 +311,32 @@ describe("a judgement through the coordinator's own proxy", () => {
     expect(upstream.calls).toHaveLength(2);
   });
 
+  it("after a crash, its leftover token isn't taken back and doesn't hold the port", async () => {
+    const leaseFile = join(dir, "leases.json");
+    const options = { fetch: provider().fetch, leaseFile, live: async () => false };
+    const running = await start(options);
+    const { source } = await judgeOf(running, await workflowWith(["openai/*"]));
+    let crashed = "";
+    await running.withJudgeToken(source, RUN, async () => {
+      crashed = readFileSync(leaseFile, "utf8");
+    });
+    expect(JSON.parse(crashed).leases).toHaveLength(1);
+    // The ledger as a crash mid-judgement leaves it, while something else has the port.
+    const copy = join(dir, "crashed.json");
+    writeFileSync(copy, crashed);
+    const after = await startModelProxy({
+      env: { OPENAI_API_KEY: "test-token-openai" },
+      ...options,
+      leaseFile: copy,
+    });
+    try {
+      expect(after.url).not.toBe(running.url);
+      expect(after.registry.liveLeases()).toEqual([]);
+    } finally {
+      await after.close();
+    }
+  });
+
   it("reports a run that has ended as an error, not a throw", async () => {
     const running = await start({ fetch: provider().fetch });
     const { judge, source } = await judgeOf(running, await workflowWith(["openai/*"]));
@@ -295,5 +346,61 @@ describe("a judgement through the coordinator's own proxy", () => {
       result: "error",
       detail: expect.stringContaining("has ended"),
     });
+  });
+});
+
+describe("the judge's spend after a solo-mode restart", () => {
+  const prices = { "openai/gpt-*": { inputPerMTok: 1000, outputPerMTok: 2000 } };
+  const recorded = (outcome: GateOutcome, over: Record<string, unknown> = {}) =>
+    ({
+      type: "gate.result_recorded",
+      payload: { kind: "llm_judge", cached: false, ...outcome, ...over },
+    }) as unknown as FactoryEvent;
+
+  it("counts judgements that called the model, by tokens and wildcard price", () => {
+    const outcome = {
+      result: "pass",
+      summary: "",
+      metrics: { input_tokens: 10, output_tokens: 5 },
+      judge: { model: GPT },
+    } as GateOutcome;
+    const events = [
+      recorded(outcome),
+      recorded(outcome, { cached: true }),
+      recorded(outcome, { kind: "command" }),
+      recorded(outcome, { metrics: undefined }),
+      { type: "gate.pass_completed", payload: {} } as unknown as FactoryEvent,
+    ];
+    const spent = judgeSpend(events, prices);
+    expect(spent.tokens).toBe(15);
+    expect(spent.usd).toBeCloseTo(0.02, 9);
+    expect(judgeSpend(events)).toEqual({ usd: 0, tokens: 15 });
+  });
+
+  it("still counts against the run's caps", async () => {
+    const workflow = await workflowWith(["openai/*"]);
+    const events: FactoryEvent[] = [];
+    const limits = { max_tokens: 100_000, max_cost_usd: 50 };
+    const boot = async () => {
+      const running = await start({
+        fetch: provider().fetch,
+        prices,
+        spentBy: async () => judgeSpend(events, prices),
+      });
+      const source = {
+        runConfig: async () => ({ limits, workflow }),
+        judgeCatalog: embeddedJudgeCatalog(running),
+      };
+      return { running, judge: embeddedJudge(running, source, RUN) };
+    };
+    const first = await boot();
+    events.push(recorded(await first.judge.evaluate(gateFor("openai/*"))));
+    expect(first.running.registry.maxTokens(RUN)).toBe(100_000);
+    await first.running.close();
+
+    const second = await boot();
+    expect(await second.judge.evaluate(gateFor("openai/*"))).toMatchObject({ result: "pass" });
+    expect(second.running.registry.maxTokens(RUN)).toBe(100_000 - 15);
+    expect(second.running.registry.maxUsd(RUN)).toBeCloseTo(50 - 0.02, 9);
   });
 });

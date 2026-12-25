@@ -85,6 +85,8 @@ export const DEFAULT_RUN_MAX_TOKENS = 50_000_000;
 const DAY = 86_400_000;
 /** The longest a judgement's own token lasts; it is revoked when the judgement ends. */
 const JUDGE_TOKEN_MS = 3_600_000;
+/** What a judgement's lease id starts with; a worker's starts with its run's id. */
+const JUDGE_LEASE = "judge:";
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export type ModelProxyOptions = {
@@ -254,10 +256,10 @@ function readLedger(path: string): Ledger {
   };
 }
 
-/** The judge's models: one list, or the one a run's pinned workflow leads to. */
+/** The judge's models: one list, or the one a run's pinned workflow and a gate's `model` lead to. */
 export type JudgeCatalog =
   | readonly CatalogEntry[]
-  | ((workflow: CompiledWorkflow) => readonly CatalogEntry[]);
+  | ((workflow: CompiledWorkflow, selector?: string) => readonly CatalogEntry[]);
 
 /** What a lease token's budget and models come from: the run's pinned workflow and its limits. */
 export type LeaseTokenSource = {
@@ -475,7 +477,6 @@ export function workflowModelGrant(
   judges?: JudgeCatalog,
   authorLogin = "",
 ): { models: string[]; refused: string[] } {
-  const judgeCatalog = typeof judges === "function" ? judges(workflow) : judges;
   const wanted = new Set<string>();
   const defaults = workflow.definition.spec.defaults;
   const allow = workflow.policy?.allow;
@@ -518,6 +519,7 @@ export function workflowModelGrant(
   // compile includes only gates referenced by the effective stages and their preconditions.
   for (const gate of Object.values(workflow.gates)) {
     if (gate.kind !== "llm_judge") continue;
+    const judgeCatalog = typeof judges === "function" ? judges(workflow, gate.model) : judges;
     if (judgeCatalog) {
       const judge = selectModel(judgeCatalog, gate.model, KNOWN_AGENT_LOGINS[authorLogin] ?? {});
       if (judge.ok) wanted.add(`${judge.entry.vendor}/${judge.entry.model}`);
@@ -724,8 +726,11 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
     );
     checks.set(run.runId, {});
   }
+  // A judgement's token dies with the process that ran it: no lane holds it, so after a crash it
+  // mustn't keep the port (N4) or its run's account.
   for (const record of stored?.leases ?? [])
-    if (registry.restoreLease(record)) kept.set(record.id, record);
+    if (!record.leaseId.startsWith(JUDGE_LEASE) && registry.restoreLease(record))
+      kept.set(record.id, record);
   restoring = false;
   // The port a restarted proxy had, so lanes opened before the restart still reach it (H4). A
   // lane reaches the proxy only there, so while a lease token it may hold is live, a taken port
@@ -1008,7 +1013,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
       return use(await tokens.tokenFor(runId, limits, models));
     }
     const leases = leaseTokens(from);
-    const leaseId = `judge:${randomUUID()}`;
+    const leaseId = `${JUDGE_LEASE}${randomUUID()}`;
     const id = `mt:${leaseId}`;
     const expiresAt = now() + JUDGE_TOKEN_MS;
     judgements.add(leaseId);

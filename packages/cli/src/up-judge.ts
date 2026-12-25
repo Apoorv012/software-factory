@@ -6,21 +6,30 @@
  *   for and the price table (`embeddedJudgeCatalog`).
  * - Each judgement calls the proxy with a token of its run (`ModelProxy.withJudgeToken`), so the
  *   run's model grant applies to it and its spend counts toward the run's budget.
+ * - What its judgements spent is read back from the run's gate results (`judgeSpend`), so a restart
+ *   doesn't forget it.
  */
 import { defaultHarnessModel } from "@agentrail/agent-stage";
+import type { FactoryEvent } from "@agentrail/contracts";
 import type { GateEvaluator } from "@agentrail/gates";
 import { type CatalogEntry, createProxyJudgeModel, selectModel } from "@agentrail/judge";
-import type { PriceTable } from "@agentrail/model-proxy";
+import { type PriceInput, type PriceTable, priceFor } from "@agentrail/model-proxy";
 import { judgeEvaluator } from "@agentrail/verify";
 import { type CompiledWorkflow, modelRefusal } from "@agentrail/workflow";
-import { type LeaseTokenSource, type ModelProxy, workflowModels } from "./up-model-proxy.ts";
+import {
+  type LeaseTokenSource,
+  type ModelProxy,
+  type RunSpend,
+  spendOf,
+  workflowModels,
+} from "./up-model-proxy.ts";
 
 /** The vendors `createProxyJudgeModel` can call, each with the harness whose default model it uses. */
 const JUDGE_VENDORS = { anthropic: "claude-code", openai: "codex" } as const;
 
 function entryOf(id: string, prices: PriceTable): CatalogEntry {
   const slash = id.indexOf("/");
-  const price = prices[id];
+  const price = priceFor(prices, id);
   return {
     vendor: id.slice(0, slash),
     model: id.slice(slash + 1),
@@ -31,18 +40,38 @@ function entryOf(id: string, prices: PriceTable): CatalogEntry {
 }
 
 /**
- * The judge models of a workflow, best first: the price table's exact models, then each vendor's
- * built-in default, then the models its judge gates name exactly. The named ones come last so
- * that a gate with a wildcard never picks up another gate's model; a gate that names one matches
- * nothing else. Vendors the workflow's agents don't use come first, for a gate that names no
+ * What a run's embedded judgements spent, by its recorded gate results: `RunView.usage` holds the
+ * agents' spend only. A cached result spent nothing. A model without a price counts its tokens.
+ */
+export function judgeSpend(events: readonly FactoryEvent[], prices: PriceInput = {}): RunSpend {
+  return spendOf(
+    events.flatMap((e) => {
+      if (e.type !== "gate.result_recorded") return [];
+      const { kind, cached, metrics, judge } = e.payload;
+      if (kind !== "llm_judge" || cached) return [];
+      const inputTokens = metrics?.input_tokens ?? 0;
+      const outputTokens = metrics?.output_tokens ?? 0;
+      const price = judge && priceFor(prices, judge.model);
+      const costUsd = price
+        ? (inputTokens * price.inputPerMTok + outputTokens * price.outputPerMTok) / 1_000_000
+        : 0;
+      return [{ inputTokens, outputTokens, costUsd }];
+    }),
+  );
+}
+
+/**
+ * The judge models of one gate, best first: the price table's exact models, then each vendor's
+ * built-in default, then the model the gate itself names (`selector`), if it names one exactly.
+ * Another gate's model is never among them. Vendors the workflow's agents don't use come first, for a gate that names no
  * model: the judge should be another vendor's.
  */
 export function embeddedJudgeCatalog(
   proxy: Pick<ModelProxy, "providers" | "prices">,
-): (workflow: CompiledWorkflow) => readonly CatalogEntry[] {
+): (workflow: CompiledWorkflow, selector?: string) => readonly CatalogEntry[] {
   const vendors = (["anthropic", "openai"] as const).filter((v) => proxy.providers.includes(v));
   const served = (id: string) => vendors.some((v) => id.startsWith(`${v}/`));
-  return (workflow) => {
+  return (workflow, selector) => {
     const agents = workflowModels(workflow, []);
     const usedByAgents = (id: string) =>
       agents.some((a) => a.split("/")[0] === id.split("/")[0]) ? 1 : 0;
@@ -54,10 +83,9 @@ export function embeddedJudgeCatalog(
       // the run's model grant.
       .filter((id) => modelRefusal(workflow.policy?.allow, id, "") === undefined)
       .sort((a, b) => usedByAgents(a) - usedByAgents(b));
-    const named = Object.values(workflow.gates).flatMap((g) =>
-      g.kind === "llm_judge" && g.model ? [g.model] : [],
+    const ids = [...chosen, ...(selector ? [selector] : [])].filter(
+      (id) => served(id) && !id.includes("*"),
     );
-    const ids = [...chosen, ...named].filter((id) => served(id) && !id.includes("*"));
     return [...new Set(ids)].map((id) => entryOf(id, proxy.prices));
   };
 }
@@ -66,7 +94,7 @@ export function embeddedJudgeCatalog(
 export function embeddedJudge(
   proxy: Pick<ModelProxy, "url" | "providers" | "withJudgeToken">,
   source: LeaseTokenSource & {
-    judgeCatalog: (workflow: CompiledWorkflow) => readonly CatalogEntry[];
+    judgeCatalog: (workflow: CompiledWorkflow, selector?: string) => readonly CatalogEntry[];
   },
   runId: string,
 ): GateEvaluator {
@@ -75,8 +103,9 @@ export function embeddedJudge(
     tier: "judge",
     async evaluate(ctx) {
       const { workflow } = await source.runConfig(runId);
-      const catalog = source.judgeCatalog(workflow);
-      const selection = selectModel(catalog, (ctx.gate.spec as { model?: string }).model, {});
+      const selector = (ctx.gate.spec as { model?: string }).model;
+      const catalog = source.judgeCatalog(workflow, selector);
+      const selection = selectModel(catalog, selector, {});
       if (!selection.ok)
         return {
           result: selection.result,

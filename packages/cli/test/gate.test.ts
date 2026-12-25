@@ -672,8 +672,10 @@ spec:
   let requests: { url: string | undefined; authorization: string | undefined }[];
   let server: ReturnType<typeof createServer>;
   let proxyUrl: string;
+  let answer: { verdict: string; confidence: number; findings: unknown[] };
 
   beforeEach(async () => {
+    answer = { verdict: "fail", confidence: 0.9, findings };
     local = tempRepo({ "package.json": '{"name":"demo","scripts":{"test":"exit 0"}}' });
     local.init();
     expect(run(["init", "--verify-only", "--no-editor"], { cwd: local.dir }).code).toBe(0);
@@ -688,7 +690,7 @@ spec:
     // Stands in for the model proxy; no model is called.
     server = createServer((req, res) => {
       requests.push({ url: req.url, authorization: req.headers.authorization });
-      const content = JSON.stringify({ verdict: "fail", confidence: 0.9, findings });
+      const content = JSON.stringify(answer);
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
@@ -750,6 +752,17 @@ spec:
     expect(gates.find((g) => g.gate === "ai_review")?.findings).toHaveLength(13);
     expect(gates.find((g) => g.gate === "protected_paths")).not.toHaveProperty("findings");
   }, 30_000);
+
+  it("lists no findings in --json as an empty list, and none for a judge that didn't run", async () => {
+    answer = { verdict: "pass", confidence: 0.9, findings: [] };
+    const review = async (env: GateRuntime["env"]) => {
+      const { io } = await gate(env, "--json");
+      const { gates } = JSON.parse(io.text()) as { gates: { gate: string }[] };
+      return gates.find((g) => g.gate === "ai_review");
+    };
+    expect(await review(judgeEnv(proxyUrl))).toMatchObject({ result: "pass", findings: [] });
+    expect(await review({})).not.toHaveProperty("findings");
+  }, 60_000);
 });
 
 describe("gate run mode-specific flags", () => {

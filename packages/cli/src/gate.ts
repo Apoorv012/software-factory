@@ -434,7 +434,11 @@ async function runLocalGatePass(
             enforcement: r.enforcement,
             result: r.status === "done" ? r.result : "not_run",
             summary: r.status === "done" ? rows.get(r.gate)?.summary : r.reason.message,
-            findings: judgeFindings(rows.get(r.gate)),
+            // An empty list for a judge that ran and found nothing; left out for one that didn't run.
+            findings:
+              r.kind === "llm_judge" && r.status === "done"
+                ? (judgeFindings(rows.get(r.gate)) ?? [])
+                : undefined,
           })),
           ...skipped.map((g) => ({
             gate: g.name,

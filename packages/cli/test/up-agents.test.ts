@@ -563,6 +563,29 @@ describe("factory up --agents: an issue to a merged pull request", () => {
       expect(modelCalls).toEqual(["/v1/chat/completions gpt-6.2"]);
     }, 120_000);
 
+    it("still counts the judge's spend against the run's caps after a restart", async () => {
+      const { payload } = await verdict({});
+      expect(payload).toMatchObject({ cached: false, judge: { model: "openai/gpt-6.2" } });
+      const runId = (payload as { runId: string }).runId;
+      if (!s) throw new Error("Missing setup");
+      await s.started.close();
+      const { forge, proxy } = s;
+      s = await setup(dir, FIX, {
+        ...judged,
+        forge,
+        proxy,
+        prices: JSON.stringify({ "openai/*": { inputPerMTok: 1000, outputPerMTok: 2000 } }),
+      });
+      const agents = s.started.agents;
+      if (!agents) throw new Error("Missing agents");
+      const usage = spendOf((await agents.engine.view(runId))?.usage ?? []);
+      await agents.modelProxy.tokens.tokenFor(runId, { max_cost_usd: 5 });
+      // The judgement's 10 input and 5 output tokens are in the gate result, not in the usage.
+      const { registry } = agents.modelProxy;
+      expect(registry.maxTokens(runId)).toBe(DEFAULT_RUN_MAX_TOKENS - usage.tokens - 15);
+      expect(registry.maxUsd(runId)).toBeCloseTo(5 - usage.usd - 0.02, 9);
+    }, 180_000);
+
     it("uses the judge FACTORY_JUDGE_* names instead, when they are set", async () => {
       const { payload, modelCalls } = await verdict({
         env: {
